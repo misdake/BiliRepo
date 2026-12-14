@@ -1,8 +1,11 @@
+export type PartStage = "pending" | "downloading" | "merging" | "danmaku" | "thumbnails" | "done" | "failed";
+
 export class PartStatus {
     p: number;
     title: string;
     done: boolean;
     failed: boolean;
+    stage?: PartStage;
     progress: number;
     quality: string;
     curr: string;

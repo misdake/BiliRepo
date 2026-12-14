@@ -27,7 +27,12 @@ export class PlayerElement extends LitElement {
 
     private loadVideo() {
         if (this.video && this.part_timestamps && this.player) {
-            this.player.loadVideoPart(this.video.aid, this.part_timestamps.index, this.part_timestamps.timestamps);
+            this.player.loadVideoPart(
+                this.video.aid,
+                this.part_timestamps.index,
+                this.part_timestamps.timestamps,
+                Boolean(this.part_timestamps.hasThumbnails)
+            );
         }
     }
 

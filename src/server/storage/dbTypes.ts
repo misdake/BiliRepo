@@ -18,6 +18,7 @@ export class PartDB {
 
 export class PartTimestamps extends PartDB {
     timestamps: Timestamp[];
+    hasThumbnails?: boolean;
 }
 
 export class VideoParts extends VideoDB {

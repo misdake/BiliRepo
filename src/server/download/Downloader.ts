@@ -1,6 +1,6 @@
-import {Bilibili} from "./Bilibili";
+import {Bilibili, THUMBNAIL_MIN_DURATION} from "./Bilibili";
 import {BilibiliPage, BilibiliVideo, BilibiliVideoJson} from "../../common/types";
-import {DownloadStatus, PartStatus, VideoStatus} from "../../common/DownloadStatus";
+import {DownloadStatus, PartStage, PartStatus, VideoStatus} from "../../common/DownloadStatus";
 import {PartDB} from "../storage/dbTypes";
 import {EventEmitter} from "events";
 
@@ -11,6 +11,7 @@ export class PartDownloadProgress {
     part: BilibiliPage;
     done: boolean;
     failed: boolean;
+    stage: PartStage;
 
     quality: string;
     curr: string;
@@ -20,6 +21,7 @@ export class PartDownloadProgress {
     private setMessage: (message: string) => void;
     private onProgress: () => void;
     private shutdownMethod: () => void;
+    private cancelled: boolean = false;
 
     constructor(video: BilibiliVideo, part: BilibiliPage, setMessage: (message: string) => void, onProgress: () => void) {
         this.video = video;
@@ -28,30 +30,105 @@ export class PartDownloadProgress {
         this.onProgress = onProgress;
         this.done = false;
         this.failed = false;
+        this.stage = "pending";
     }
 
     async start() {
+        this.cancelled = false;
         this.shutdownMethod = undefined;
-        let returncode = await Bilibili.downloadVideo(this.video.aid, this.part.page, lines => this.processOutput(lines), proc => {
-            this.shutdownMethod = () => proc.kill();
-        });
+        this.stage = "downloading";
+        this.progress = 0;
+        this.curr = undefined;
+        this.total = undefined;
+        this.onProgress();
+
+        let returncode = await Bilibili.downloadVideo(
+            this.video.aid,
+            this.part.page,
+            lines => this.processOutput(lines),
+            proc => { this.shutdownMethod = () => proc.kill(); },
+            stage => {
+                if (this.stage !== stage) {
+                    this.stage = stage;
+                    this.progress = undefined;
+                    this.curr = undefined;
+                    this.total = undefined;
+                    this.onProgress();
+                }
+            },
+            percent => {
+                if (this.stage === "merging") {
+                    this.progress = percent;
+                    this.onProgress();
+                }
+            },
+            this.part.duration
+        );
         this.shutdownMethod = undefined;
-        if (returncode === 0) {
-            this.done = true;
-            this.onProgress();
-            console.log(`download part ${this.part.page} success`);
-            console.log(`download danmaku: ${this.video.aid} ${this.video.title} part${this.part.part}`);
-            await Bilibili.downloadDanmaku(this.video.aid, this.part.cid, this.part.page);
-            return true;
-        } else {
+
+        if (returncode !== 0 || this.cancelled) {
             this.failed = true;
+            this.stage = "failed";
             this.onProgress();
             console.log(`download part ${this.part.page} fail`);
             return false;
         }
+
+        console.log(`download part ${this.part.page} success`);
+        console.log(`download danmaku: ${this.video.aid} ${this.video.title} part${this.part.part}`);
+        this.stage = "danmaku";
+        this.progress = undefined;
+        this.curr = undefined;
+        this.total = undefined;
+        this.onProgress();
+        await Bilibili.downloadDanmaku(this.video.aid, this.part.cid, this.part.page);
+        if (this.cancelled) {
+            this.failed = true;
+            this.stage = "failed";
+            this.onProgress();
+            return false;
+        }
+
+        if (this.part.duration > THUMBNAIL_MIN_DURATION) {
+            this.stage = "thumbnails";
+            this.progress = 0;
+            this.onProgress();
+            try {
+                const ok = await Bilibili.generateThumbnails(
+                    `${this.video.aid}_download`,
+                    this.part.page,
+                    this.part.duration,
+                    percent => {
+                        this.progress = percent;
+                        this.onProgress();
+                    },
+                    cancel => { this.shutdownMethod = cancel; }
+                );
+                this.shutdownMethod = undefined;
+                if (this.cancelled) {
+                    this.failed = true;
+                    this.stage = "failed";
+                    this.onProgress();
+                    return false;
+                }
+                if (!ok) {
+                    console.warn(`generate thumbnails failed for av${this.video.aid} p${this.part.page}`);
+                }
+            } catch (error) {
+                this.shutdownMethod = undefined;
+                console.warn(`generate thumbnails error for av${this.video.aid} p${this.part.page}`, error);
+            }
+        }
+
+        this.done = true;
+        this.stage = "done";
+        this.progress = undefined;
+        this.onProgress();
+        return true;
     }
 
     shutdown(): boolean {
+        this.cancelled = true;
         if (this.shutdownMethod) {
             this.shutdownMethod();
             return true;
@@ -60,6 +137,12 @@ export class PartDownloadProgress {
     }
 
     private processOutput(lines: string[]) {
+        for (let line of lines) {
+            if (line.indexOf("cookie error") >= 0) {
+                this.setMessage("cookie error");
+            }
+        }
+        if (this.stage !== "downloading") return;
         {
             let qualityRegex = new RegExp('Quality:\\s+(.*)$');
             for (let string of lines) {
@@ -84,13 +167,6 @@ export class PartDownloadProgress {
             if (res) {
                 let percent = res[1];
                 this.progress = parseFloat(percent);
-            }
-        }
-        {
-            for (let line of lines) {
-                if (line.indexOf("cookie error") >= 0) {
-                    this.setMessage("cookie error");
-                }
             }
         }
         this.onProgress();
@@ -288,7 +364,7 @@ export class Downloader {
         let files = fs.readdirSync(`repo/${aid}_download/`);
         files = files.sort();
         for (let file of files) {
-            if (file.match(/^p[0-9]+.mp4$/)) {
+            if (file.match(/^p[0-9]+(\.mp4|_thumb\.jpg)$/)) {
                 console.log(`delete repo/${aid}_download/${file}`);
                 fs.unlinkSync(`repo/${aid}_download/${file}`);
             }
@@ -316,6 +392,7 @@ export class Downloader {
                         title: part.part.part,
                         done: part.done,
                         failed: part.failed,
+                        stage: part.stage,
                         quality: part.quality,
                         progress: part.progress,
                         curr: part.curr,

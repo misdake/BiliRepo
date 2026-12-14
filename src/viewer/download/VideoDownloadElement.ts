@@ -1,6 +1,13 @@
 import {css, html, LitElement} from "lit";
 import {customElement, property} from "lit/decorators.js";
-import {VideoStatus} from "../../common/DownloadStatus";
+import {PartStage, VideoStatus} from "../../common/DownloadStatus";
+
+const STAGE_LABELS: Partial<Record<PartStage, string>> = {
+    downloading: "下载中",
+    merging: "合并中",
+    danmaku: "拉取弹幕",
+    thumbnails: "生成缩略图",
+};
 
 @customElement('videodownload-element')
 export class VideoDownloadElement extends LitElement {
@@ -45,25 +52,37 @@ export class VideoDownloadElement extends LitElement {
             cursor: default;
             min-width: 0;
         }
+        .part {
+            margin-bottom: 6px;
+        }
+        .part-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
         .part_state {
+            flex-shrink: 0;
             display: inline-flex;
             width: 15px;
             white-space: nowrap;
             overflow: hidden;
         }
         .part_title {
-            display: inline-flex;
-            width: calc(100% - 94px);
-            white-space: nowrap;
+            flex: 1;
+            min-width: 0;
             overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
         }
         .part_percent {
+            flex-shrink: 0;
             display: inline-block;
             position: relative;
-            width: 70px;
             text-align: right;
             white-space: nowrap;
             overflow: visible;
+            font-size: 12px;
+            color: #475467;
         }
         .part_percent:hover .part_size {
             visibility: visible;
@@ -76,18 +95,19 @@ export class VideoDownloadElement extends LitElement {
             background: gray;
             color: white;
             top: -100%;
-            right: 100%;
-            margin-right: -100%;
-            margin-top: -5px;
+            right: 0;
+            margin-top: -6px;
             padding: 2px 5px;
+            border-radius: 4px;
             z-index: 1;
             opacity: 0;
             transition: opacity 0.3s;
         }
         .part_progress {
-            position: relative;
-            width: calc(100% - 15px);
-            left: 15px;
+            display: block;
+            width: calc(100% - 21px);
+            margin-left: 21px;
+            margin-top: 2px;
         }
     `;
 
@@ -101,23 +121,37 @@ export class VideoDownloadElement extends LitElement {
             if (this.video.parts) for (let part of this.video.parts) {
                 let finish = part.done || part.failed;
                 let icon = finish ? (part.done ? "☑" : "☒") : "☐";
-                if (part.progress === undefined) {
+                const stageLabel = part.stage ? STAGE_LABELS[part.stage] : undefined;
+                const hasProgress = part.progress !== undefined && part.progress !== null;
+                const isActive = !finish && (Boolean(stageLabel) || hasProgress);
+
+                if (!isActive) {
                     parts.push(html`
                         <div class="part">
-                            <span class="part_state">${icon}</span>
-                            <span class="part_title">${part.title}</span>
+                            <div class="part-row">
+                                <span class="part_state">${icon}</span>
+                                <span class="part_title" title=${part.title}>${part.title}</span>
+                            </div>
                         </div>
                     `);
                 } else {
+                    const statusText = stageLabel
+                        ? (hasProgress ? `${stageLabel} ${part.progress}%` : `${stageLabel}…`)
+                        : `${part.progress}%`;
+                    const hasDetail = Boolean(part.quality || part.curr || part.total);
                     parts.push(html`
                         <div class="part">
-                            <span class="part_state">${icon}</span>
-                            <span class="part_title">${part.title}</span>
-                            <span class="part_percent" >
-                                ${part.progress}%
-                                <span class="part_size">${part.quality} ${part.curr || "?"} / ${part.total || "?"}</span>
-                            </span>
-                            <progress class="part_progress" max="100" value="${part.progress}"></progress>
+                            <div class="part-row">
+                                <span class="part_state">${icon}</span>
+                                <span class="part_title" title=${part.title}>${part.title}</span>
+                                <span class="part_percent">
+                                    ${statusText}
+                                    ${hasDetail ? html`<span class="part_size">${part.quality || ""} ${part.curr || "?"} / ${part.total || "?"}</span>` : ""}
+                                </span>
+                            </div>
+                            ${hasProgress
+                                ? html`<progress class="part_progress" max="100" value="${part.progress}"></progress>`
+                                : html`<progress class="part_progress"></progress>`}
                         </div>
                     `);
                 }

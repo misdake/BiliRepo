@@ -108,6 +108,10 @@ export class Storage {
     public videoRandom() {
         return this.table_video.random();
     }
+    private hasPartThumbnails(aid: number, partIndex: number): boolean {
+        return fs.existsSync(`repo/${aid}/p${partIndex}_thumb.jpg`);
+    }
+
     public videoparts(aid: number): VideoParts {
         let v = this.table_video.get(aid);
         let parts = this.table_part.find({aid: aid}, "index");
@@ -117,6 +121,7 @@ export class Storage {
             let partT = new PartTimestamps();
             Object.assign(partT, part);
             partT.timestamps = [];
+            partT.hasThumbnails = this.hasPartThumbnails(part.aid, part.index);
             pts.push(partT);
         }
         for (let timestamp of timestamps) {
@@ -320,6 +325,7 @@ export class Storage {
                 let partT = new PartTimestamps();
                 Object.assign(partT, part);
                 partT.timestamps = [];
+            partT.hasThumbnails = this.hasPartThumbnails(part.aid, part.index);
                 video.parts.push(partT);
             }
             for (let timestamp of timestamps) {

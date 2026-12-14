@@ -114,7 +114,7 @@ export class Player {
         this.onEnded = onEnded;
     }
 
-    loadVideoPart(aid: number, part: number, timestamps: Timestamp[]) {
+    loadVideoPart(aid: number, part: number, timestamps: Timestamp[], hasThumbnails: boolean = false) {
         if (this.aid == aid && this.part == part) return;
 
         this.aid = aid;
@@ -133,10 +133,17 @@ export class Player {
             time: timestamp.time_second,
         }));
 
+        const videoConfig: { url: string; thumbnails?: string } = {
+            url: `${serverConfig.repoRoot}repo/${aid}/p${part}.mp4`,
+        };
+        if (hasThumbnails) {
+            videoConfig.thumbnails = `${serverConfig.repoRoot}repo/${aid}/p${part}_thumb.jpg`;
+        }
+
         const dp = new DPlayer({
             container: this.container,
             screenshot: false,
-            video: { url: `${serverConfig.repoRoot}repo/${aid}/p${part}.mp4` },
+            video: videoConfig,
             hotkey: true,
             danmaku: { id: '', api: '' },
             apiBackend: this.apiBackend,
@@ -217,6 +224,16 @@ export class Player {
 
         // @ts-ignore
         this.dp.danmaku.options.height = this.danmakuSetting.lineHeight;
+
+        // sync DPlayer hover thumbnail dimensions when container width changes (e.g. fullscreen)
+        // @ts-ignore
+        const thumbs = this.dp.controller && this.dp.controller.thumbnails;
+        // @ts-ignore
+        const barWrap = this.dp.template && this.dp.template.barWrap;
+        const videoEl = this.dp.video;
+        if (thumbs && barWrap && videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0 && barWrap.offsetWidth > 0) {
+            thumbs.resize(160, (videoEl.videoHeight / videoEl.videoWidth) * 160, barWrap.offsetWidth);
+        }
 
         const changed = prevFontSize !== this.danmakuSetting.fontSize
             || prevLineHeight !== this.danmakuSetting.lineHeight

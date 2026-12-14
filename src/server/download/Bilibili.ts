@@ -8,6 +8,8 @@ const parser = require("xml2js");
 
 const spawn = require('child_process').spawn;
 
+export const THUMBNAIL_MIN_DURATION = 60;
+
 export class Danmaku {
     time: number;
     type: number;
@@ -141,7 +143,226 @@ export class Bilibili {
         return array;
     }
 
-    static async downloadVideo(aid: number, page = 1, onoutput?: (lines: string[]) => void, onbind?: (proc: ChildProcess) => void) {
+    private static parseFfmpegProgress(chunk: string, duration: number, onProgress?: (percent: number) => void) {
+        if (!onProgress || !Number.isFinite(duration) || duration <= 0) return;
+        const matches = chunk.match(/(?:out_time_us|out_time_ms)=(\d+)/g);
+        if (!matches || matches.length === 0) return;
+        const last = matches[matches.length - 1];
+        const m = last.match(/=(\d+)$/);
+        const us = m ? parseInt(m[1], 10) : NaN;
+        if (!Number.isFinite(us) || us < 0) return;
+        const percent = Math.min(99, Math.max(0, Math.round((us / (duration * 1_000_000)) * 1000) / 10));
+        onProgress(percent);
+    }
+
+    private static probeVideoDuration(inputPath: string): Promise<number> {
+        return new Promise((resolve) => {
+            const proc = spawn('downloader/ffmpeg', ['-hide_banner', '-i', inputPath]);
+            let stderr = '';
+            proc.stderr.on('data', (data: any) => {
+                stderr += `${data}`;
+            });
+            proc.on('error', () => resolve(0));
+            proc.on('close', () => {
+                const match = stderr.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+                if (!match) {
+                    resolve(0);
+                    return;
+                }
+                const seconds = parseInt(match[1], 10) * 3600 + parseInt(match[2], 10) * 60 + parseFloat(match[3]);
+                resolve(Number.isFinite(seconds) ? seconds : 0);
+            });
+        });
+    }
+
+    static async generateThumbnails(
+        folder: string,
+        page: number,
+        duration: number,
+        onProgress?: (percent: number) => void,
+        onBindCancel?: (cancel: () => void) => void
+    ): Promise<boolean> {
+        if (!Number.isFinite(duration) || duration <= THUMBNAIL_MIN_DURATION) {
+            return false;
+        }
+        const inputPath = `repo/${folder}/p${page}.mp4`;
+        const outputPath = `repo/${folder}/p${page}_thumb.jpg`;
+        if (!fs.existsSync(inputPath)) {
+            return false;
+        }
+
+        let cancelled = false;
+        const activeProcs = new Set<ChildProcess>();
+        const cancel = () => {
+            cancelled = true;
+            for (const p of activeProcs) {
+                try { p.kill(); } catch {}
+            }
+        };
+        if (onBindCancel) onBindCancel(cancel);
+
+        const spawnFfmpeg = (params: string[], onStdout?: (chunk: string) => void) =>
+            new Promise<{ ok: boolean }>((resolve) => {
+                if (cancelled) {
+                    resolve({ ok: false });
+                    return;
+                }
+                const proc = spawn('downloader/ffmpeg', params);
+                activeProcs.add(proc);
+                let stderr = '';
+
+                proc.stdout.on('data', (data: any) => {
+                    if (onStdout) onStdout(`${data}`);
+                });
+                proc.stderr.on('data', (data: any) => {
+                    stderr += `${data}`;
+                });
+                proc.on('error', (err: Error) => {
+                    activeProcs.delete(proc);
+                    console.warn('ffmpeg thumb spawn error:', err);
+                    resolve({ ok: false });
+                });
+                proc.on('close', (code: number, signal: NodeJS.Signals | null) => {
+                    activeProcs.delete(proc);
+                    const ok = code === 0 && !signal && !cancelled;
+                    if (!ok && !cancelled && stderr.trim()) {
+                        console.log(`ffmpeg thumb stderr: ${stderr.trim()}`);
+                    }
+                    resolve({ ok });
+                });
+            });
+
+        const probed = await this.probeVideoDuration(inputPath);
+        if (cancelled) return false;
+        const actualDuration = probed > 0 ? probed : duration;
+        if (actualDuration <= THUMBNAIL_MIN_DURATION) {
+            return false;
+        }
+
+        const runSequential = async () => {
+            const fps = (100 / actualDuration).toFixed(6);
+            const params = [
+                '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
+                '-i', inputPath,
+                '-vf', `fps=${fps},scale=160:-1,tile=100x1`,
+                '-frames:v', '1',
+                '-q:v', '5',
+                '-progress', 'pipe:1',
+                outputPath
+            ];
+            console.log("run: ffmpeg " + params.join(' '));
+            const res = await spawnFfmpeg(params, chunk => this.parseFfmpegProgress(chunk, actualDuration, onProgress));
+            return res.ok && fs.existsSync(outputPath);
+        };
+
+        const runBatchedSeek = async () => {
+            const BATCH_COUNT = 10;
+            const PER_BATCH = 10;
+            const CONCURRENCY = 4;
+            const maxT = Math.max(0, actualDuration - 0.5);
+            const stripPaths = Array.from({ length: BATCH_COUNT }, (_, b) => `repo/${folder}/p${page}_thumb_tmp_${b}.png`);
+
+            let nextBatch = 0;
+            let completed = 0;
+            let failed = false;
+
+            const worker = async () => {
+                while (!cancelled && !failed) {
+                    const b = nextBatch++;
+                    if (b >= BATCH_COUNT) return;
+                    const stripPath = stripPaths[b];
+                    const args = ['-y', '-nostdin', '-hide_banner', '-loglevel', 'error'];
+                    const filters: string[] = [];
+                    let concatIn = '';
+
+                    for (let j = 0; j < PER_BATCH; j++) {
+                        const idx = b * PER_BATCH + j;
+                        const ts = Math.min(maxT, ((idx + 0.5) / 100) * actualDuration);
+                        args.push('-noaccurate_seek', '-ss', ts.toFixed(3), '-i', inputPath);
+                        filters.push(`[${j}:v]trim=end_frame=1,setpts=PTS-STARTPTS,scale=160:-1[v${j}]`);
+                        concatIn += `[v${j}]`;
+                    }
+
+                    const fc = `${filters.join(';')};${concatIn}concat=n=${PER_BATCH}:v=1:a=0,tile=${PER_BATCH}x1[out]`;
+                    args.push('-filter_complex', fc, '-map', '[out]', '-frames:v', '1', stripPath);
+
+                    const res = await spawnFfmpeg(args);
+                    if (!res.ok || !fs.existsSync(stripPath)) {
+                        failed = true;
+                        return;
+                    }
+                    completed++;
+                    if (onProgress && !cancelled) {
+                        onProgress(Math.round((completed / BATCH_COUNT) * 95));
+                    }
+                }
+            };
+
+            try {
+                console.log(`run: ffmpeg batched thumbnail generation (${BATCH_COUNT}x${PER_BATCH}, concurrency=${CONCURRENCY}) for ${inputPath}`);
+                await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+                if (cancelled || failed) {
+                    return false;
+                }
+
+                const stitchArgs = ['-y', '-nostdin', '-hide_banner', '-loglevel', 'error'];
+                let stitchIn = '';
+                for (let b = 0; b < BATCH_COUNT; b++) {
+                    stitchArgs.push('-i', stripPaths[b]);
+                    stitchIn += `[${b}:v]`;
+                }
+                stitchArgs.push(
+                    '-filter_complex', `${stitchIn}concat=n=${BATCH_COUNT}:v=1:a=0,tile=${BATCH_COUNT}x1[out]`,
+                    '-map', '[out]', '-frames:v', '1', '-q:v', '5', outputPath
+                );
+
+                const stitchRes = await spawnFfmpeg(stitchArgs);
+                return stitchRes.ok && fs.existsSync(outputPath);
+            } finally {
+                for (const stripPath of stripPaths) {
+                    if (fs.existsSync(stripPath)) {
+                        try { fs.unlinkSync(stripPath); } catch {}
+                    }
+                }
+            }
+        };
+
+        let ok = false;
+        if (actualDuration > 300) {
+            ok = await runBatchedSeek();
+            if (!ok && !cancelled) {
+                if (fs.existsSync(outputPath)) {
+                    try { fs.unlinkSync(outputPath); } catch {}
+                }
+                ok = await runSequential();
+            }
+        } else {
+            ok = await runSequential();
+        }
+
+        if (cancelled) {
+            if (fs.existsSync(outputPath)) {
+                try { fs.unlinkSync(outputPath); } catch {}
+            }
+            return false;
+        }
+
+        if (ok && fs.existsSync(outputPath)) {
+            if (onProgress) onProgress(100);
+            return true;
+        }
+        return false;
+    }
+
+    static async downloadVideo(
+        aid: number,
+        page = 1,
+        onoutput?: (lines: string[]) => void,
+        onbind?: (proc: ChildProcess) => void,
+        onStage?: (stage: "downloading" | "merging") => void,
+        onConvertProgress?: (percent: number) => void,
+        duration?: number
+    ) {
         return new Promise((resolve, reject) => {
             let params = ['-c', 'downloader/cookies.txt', '-m', '-n', '4', '-O', `p${page}`, '-o', `./repo/${aid}_download`];
 
@@ -159,6 +380,14 @@ export class Bilibili {
             let lineCount = 0;
             proc.stdout.on('data', (data: any) => {
                 let lines = `${data}`.split(/\r?\n/);
+                if (onStage) {
+                    for (let line of lines) {
+                        if (/\bmerging\b/i.test(line)) {
+                            onStage("merging");
+                            break;
+                        }
+                    }
+                }
                 if (onoutput) onoutput(lines);
                 for (let line of lines) {
                     if (line.indexOf("/") < 0) {
@@ -174,6 +403,14 @@ export class Bilibili {
             });
             proc.stderr.on('data', (data: any) => {
                 let lines = `${data}`.split(/\r?\n/);
+                if (onStage) {
+                    for (let line of lines) {
+                        if (/\bmerging\b/i.test(line)) {
+                            onStage("merging");
+                            break;
+                        }
+                    }
+                }
                 if (onoutput) onoutput(lines);
                 for (let line of lines) {
                     if (line.indexOf("/") < 0) {
@@ -196,8 +433,9 @@ export class Bilibili {
                     resolve(code);
                 } else if (fs.existsSync(`repo/${aid}_download/p${page}.flv`)) {
                     console.log('下载文件为mp4，需转换为flv');
+                    if (onStage) onStage("merging");
                     //如果是flv就转换成mp4，成功后删除源文件，如果失败就返回失败 ffmpeg.exe -i p1.flv -acodec copy -vcodec copy p1.mp4
-                    this.convertFlvToMp4(aid, page).then(() => {
+                    this.convertFlvToMp4(aid, page, duration, onConvertProgress, onbind).then(() => {
                         if (fs.existsSync(`repo/${aid}_download/p${page}.mp4`)) {
                             fs.unlinkSync(`repo/${aid}_download/p${page}.flv`);
                             resolve(code);
@@ -215,14 +453,27 @@ export class Bilibili {
         });
     }
 
-    static async convertFlvToMp4(aid: number, page: number) {
+    static async convertFlvToMp4(
+        aid: number,
+        page: number,
+        duration?: number,
+        onProgress?: (percent: number) => void,
+        onbind?: (proc: ChildProcess) => void
+    ) {
         return new Promise((resolve, reject) => {
-            let params = ['-i', `repo/${aid}_download/p${page}.flv`, '-acodec', 'copy', '-vcodec', 'copy', `repo/${aid}_download/p${page}.mp4`];
+            let params = [
+                '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
+                '-i', `repo/${aid}_download/p${page}.flv`,
+                '-acodec', 'copy', '-vcodec', 'copy',
+                '-progress', 'pipe:1',
+                `repo/${aid}_download/p${page}.mp4`
+            ];
             console.log("run: ffmpeg " + params.join(' '));
             const proc = spawn('downloader/ffmpeg', params);
+            if (onbind) onbind(proc);
 
             proc.stdout.on('data', (data: any) => {
-                console.log(`stdout: ${data}`);
+                this.parseFfmpegProgress(`${data}`, duration || 0, onProgress);
             });
             proc.stderr.on('data', (data: any) => {
                 console.log(`stderr: ${data}`);
