@@ -3,12 +3,20 @@ import {customElement, property, state} from "lit/decorators.js";
 import {PlaylistVideos, VideoDB} from "../../server/storage/dbTypes";
 import {ClientApis} from "../common/api/ClientApi";
 
+export interface PlaylistEditorState {
+    dirty: boolean;
+    saving: boolean;
+    message: string;
+}
+
 @customElement("playlist-editor-element")
 export class PlaylistEditorElement extends LitElement {
     @property({attribute: false})
     playlist: PlaylistVideos;
     @property({attribute: false})
     onSaved: (videosAid: number[], videos: VideoDB[]) => void;
+    @property({attribute: false})
+    onStateChange: (state: PlaylistEditorState) => void;
 
     @state()
     private videos: VideoDB[] = [];
@@ -35,6 +43,28 @@ export class PlaylistEditorElement extends LitElement {
         }
     }
 
+    protected updated(changedProperties: PropertyValues): void {
+        super.updated(changedProperties);
+        if (
+            changedProperties.has("videos") ||
+            changedProperties.has("originalAids") ||
+            changedProperties.has("saving") ||
+            changedProperties.has("message")
+        ) {
+            this.notifyState();
+        }
+    }
+
+    private notifyState() {
+        if (this.onStateChange) {
+            this.onStateChange({
+                dirty: this.dirty,
+                saving: this.saving,
+                message: this.message,
+            });
+        }
+    }
+
     private get dirty() {
         let current = this.videos.map(video => video.aid);
         return current.length !== this.originalAids.length || current.some((aid, index) => aid !== this.originalAids[index]);
@@ -58,7 +88,7 @@ export class PlaylistEditorElement extends LitElement {
         this.message = this.dirty ? "修改尚未保存" : "";
     }
 
-    private reset() {
+    public reset() {
         if (!this.playlist) return;
         let videoMap = new Map((this.playlist.videos || []).map(video => [video.aid, video]));
         this.videos = this.originalAids.map(aid => videoMap.get(aid)).filter((video): video is VideoDB => video !== undefined);
@@ -104,7 +134,7 @@ export class PlaylistEditorElement extends LitElement {
         this.dropAfter = false;
     }
 
-    private async save() {
+    public async save() {
         if (!this.playlist || !this.dirty || this.saving) return;
         this.saving = true;
         this.message = "正在保存…";
@@ -139,18 +169,6 @@ export class PlaylistEditorElement extends LitElement {
 
         return html`
             <section class="editor">
-                <div class="editor-header">
-                    <div>
-                        <strong>${this.videos.length}</strong> 个视频
-                        <span class="hint">拖动左侧把手调整顺序，或直接置顶；修改后统一保存。</span>
-                    </div>
-                    <div class="editor-actions">
-                        <span class="message ${this.message.startsWith("保存失败") ? "error" : ""}">${this.message}</span>
-                        <button class="secondary" ?disabled=${!this.dirty || this.saving} @click=${() => this.reset()}>撤销</button>
-                        <button class="primary" ?disabled=${!this.dirty || this.saving} @click=${() => this.save()}>${this.saving ? "保存中…" : "保存顺序"}</button>
-                    </div>
-                </div>
-
                 ${this.videos.length === 0 ? html`
                     <div class="empty">播放列表中还没有视频。</div>
                 ` : html`
@@ -173,7 +191,6 @@ export class PlaylistEditorElement extends LitElement {
                                         <span class="meta">AV${video.aid} · ${this.formatDate(video.ctime)}</span>
                                     </div>
                                     <div class="row-actions">
-                                        <a class="button-link" href=${`watch.html?pid=${this.playlist.pid}&aid=${video.aid}`}>播放</a>
                                         <button ?disabled=${index === 0} @click=${() => this.pinVideo(video.aid)}>置顶</button>
                                         <button class="danger" @click=${() => this.removeVideo(video.aid)}>移除</button>
                                     </div>
@@ -197,36 +214,12 @@ export class PlaylistEditorElement extends LitElement {
             background: #fff;
             overflow: hidden;
         }
-        .editor-header {
-            min-height: 42px;
-            padding: 14px 16px;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 20px;
-            border-bottom: 1px solid var(--border, #dfe4ec);
-            background: #f8fafc;
-        }
-        .hint {
-            margin-left: 10px;
-            color: var(--muted, #667085);
-            font-size: 13px;
-        }
-        .editor-actions, .row-actions {
+        .row-actions {
             display: flex;
             align-items: center;
             gap: 8px;
         }
-        .message {
-            color: var(--muted, #667085);
-            font-size: 13px;
-            min-width: 76px;
-            text-align: right;
-        }
-        .message.error {
-            color: #b42318;
-        }
-        button, .button-link {
+        button {
             box-sizing: border-box;
             min-height: 34px;
             padding: 7px 12px;
@@ -237,21 +230,15 @@ export class PlaylistEditorElement extends LitElement {
             font: inherit;
             font-size: 13px;
             line-height: 18px;
-            text-decoration: none;
             cursor: pointer;
         }
-        button:hover:not(:disabled), .button-link:hover {
+        button:hover:not(:disabled) {
             border-color: #98a2b3;
             background: #f8fafc;
         }
         button:disabled {
             cursor: default;
             opacity: .45;
-        }
-        button.primary {
-            border-color: #2563eb;
-            background: #2563eb;
-            color: #fff;
         }
         button.danger {
             color: #b42318;

@@ -102,6 +102,13 @@ export class PlayerElement extends LitElement {
         return html`
             <link rel="stylesheet" href="lib/DPlayer.min.css">
             <style>
+                .dplayer-controller .dplayer-icons .dplayer-full .dplayer-full-in-icon,
+                .dplayer-controller .dplayer-icons .dplayer-full:hover .dplayer-full-in-icon {
+                    position: static;
+                    top: auto;
+                    display: inline-block;
+                }
+
                 .dplayer-danmaku .dplayer-danmaku-right.dplayer-danmaku-move {
                     will-change: transform;
                     animation-name: danmaku;

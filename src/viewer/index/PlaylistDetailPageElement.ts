@@ -3,6 +3,7 @@ import {customElement, property, state} from "lit/decorators.js";
 import type {PlaylistVideos, VideoDB} from "../../server/storage/dbTypes";
 import {ClientApis, showRequestError} from "../common/api/ClientApi";
 import "../elements/PlaylistEditorElement";
+import type {PlaylistEditorElement, PlaylistEditorState} from "../elements/PlaylistEditorElement";
 
 @customElement("playlist-detail-page-element")
 export class PlaylistDetailPageElement extends LitElement {
@@ -21,8 +22,14 @@ export class PlaylistDetailPageElement extends LitElement {
     private titleDraft: string = "";
     @state()
     private renaming: boolean = false;
+    @state()
+    private editorState: PlaylistEditorState = { dirty: false, saving: false, message: "" };
 
     private loadId: number = 0;
+
+    private get editor(): PlaylistEditorElement | null {
+        return this.shadowRoot?.querySelector<PlaylistEditorElement>("playlist-editor-element") || null;
+    }
 
     protected updated(changedProperties: PropertyValues): void {
         if (changedProperties.has("pid")) this.loadPlaylist();
@@ -34,6 +41,7 @@ export class PlaylistDetailPageElement extends LitElement {
         this.error = "";
         this.editingTitle = false;
         this.titleDraft = "";
+        this.editorState = { dirty: false, saving: false, message: "" };
         try {
             const playlist = await ClientApis.GetPlaylistVideos.fetch(this.pid);
             if (loadId !== this.loadId) return;
@@ -64,6 +72,7 @@ export class PlaylistDetailPageElement extends LitElement {
         if (this.renaming) return;
         this.editingTitle = false;
         this.titleDraft = "";
+        this.editorState = { dirty: false, saving: false, message: "" };
     }
 
     private async commitRename() {
@@ -97,7 +106,7 @@ export class PlaylistDetailPageElement extends LitElement {
     }
 
     private async removePlaylist() {
-        if (!confirm(`确认删除列表 ${this.playlist.title} ?`)) return;
+        if (!window.confirm(`确认删除播放列表「${this.playlist.title}」吗？`)) return;
         try {
             await ClientApis.RemovePlaylist.fetch(this.playlist.pid);
             window.location.assign("index.html?type=3");
@@ -142,12 +151,19 @@ export class PlaylistDetailPageElement extends LitElement {
                     `}
                 </div>
                 <div class="detail-actions">
+                    ${this.editorState.message ? html`
+                        <span class="editor-message ${this.editorState.message.startsWith("保存失败") ? "error" : ""}">${this.editorState.message}</span>
+                    ` : html``}
+                    <button class="action-btn" ?disabled=${!this.editorState.dirty || this.editorState.saving} @click=${() => this.editor?.reset()}>撤销</button>
+                    <button class="action-btn primary" ?disabled=${!this.editorState.dirty || this.editorState.saving} @click=${() => this.editor?.save()}>${this.editorState.saving ? "保存中…" : "保存顺序"}</button>
                     <button class="danger" @click=${() => this.removePlaylist()}>删除列表</button>
                 </div>
             </div>
-            <playlist-editor-element .playlist=${this.playlist} .onSaved=${(videosAid: number[], videos: VideoDB[]) => {
-                this.playlist = {...this.playlist, videosAid, videos};
-            }}></playlist-editor-element>
+            <playlist-editor-element .playlist=${this.playlist}
+                .onStateChange=${(next: PlaylistEditorState) => { this.editorState = next; }}
+                .onSaved=${(videosAid: number[], videos: VideoDB[]) => {
+                    this.playlist = {...this.playlist, videosAid, videos};
+                }}></playlist-editor-element>
         `;
     }
 
@@ -271,7 +287,7 @@ export class PlaylistDetailPageElement extends LitElement {
             cursor: default;
         }
         a { text-decoration: none; }
-        .back, button.danger {
+        .back, .action-btn, button.danger {
             box-sizing: border-box;
             flex-shrink: 0;
             min-height: 34px;
@@ -284,7 +300,29 @@ export class PlaylistDetailPageElement extends LitElement {
             white-space: nowrap;
             cursor: pointer;
         }
-        .back:hover { border-color: #98a2b3; color: #2563eb; }
+        .back:hover, .action-btn:hover:not(:disabled) { border-color: #98a2b3; color: #2563eb; }
+        .action-btn:disabled {
+            opacity: .45;
+            cursor: default;
+        }
+        .action-btn.primary {
+            border-color: #2563eb;
+            background: #2563eb;
+            color: #fff;
+        }
+        .action-btn.primary:hover:not(:disabled) {
+            border-color: #1d4ed8;
+            background: #1d4ed8;
+            color: #fff;
+        }
+        .editor-message {
+            color: #667085;
+            font-size: 13px;
+            white-space: nowrap;
+        }
+        .editor-message.error {
+            color: #b42318;
+        }
         button.danger { border-color: #f4c7c3; color: #b42318; }
         button.danger:hover { border-color: #e9a39d; background: #fff6f5; }
         .status {

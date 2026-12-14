@@ -3,7 +3,7 @@ import {customElement, property, state} from "lit/decorators.js";
 import "./PlaylistElement";
 import "./TimestampEditElement";
 import "./DanmakuListElement";
-import "./PlaylistPickerElement";
+import "../elements/PlaylistPickerElement";
 import {Playlist} from "./Playlist";
 import {PartTimestamps, PlaylistDB, Timestamp, VideoParts} from "../../server/storage/dbTypes";
 import {Danmaku} from "../../server/download/Bilibili";

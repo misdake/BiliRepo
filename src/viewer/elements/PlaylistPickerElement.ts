@@ -4,12 +4,16 @@ import type {PlaylistDB, VideoParts} from "../../server/storage/dbTypes";
 
 @customElement("playlistpicker-element")
 export class PlaylistPickerElement extends LitElement {
+    @property()
+    headerTitle: string = "加入播放列表";
     @property({attribute: false})
-    video: VideoParts;
+    video?: VideoParts;
     @property({attribute: false})
     allPlaylists: PlaylistDB[] = [];
     @property({attribute: false})
     videoPlaylistIds: Set<number> = new Set();
+    @property({attribute: false})
+    indeterminatePlaylistIds: Set<number> = new Set();
     @property({type: Boolean})
     loading: boolean = false;
     @property({attribute: false})
@@ -81,7 +85,7 @@ export class PlaylistPickerElement extends LitElement {
         return html`
             <div class="picker">
                 <div class="picker-header">
-                    <span class="picker-title">加入播放列表</span>
+                    <span class="picker-title">${this.headerTitle || "加入播放列表"}</span>
                     <button type="button" class="close-btn" aria-label="关闭" title="关闭" @click=${() => this.onClose && this.onClose()}>✕</button>
                 </div>
                 <div class="picker-body">
@@ -91,6 +95,7 @@ export class PlaylistPickerElement extends LitElement {
                         <div class="status">暂无播放列表，可在下方新建。</div>
                     ` : playlists.map(playlist => {
                         const checked = this.videoPlaylistIds.has(playlist.pid);
+                        const indeterminate = !checked && Boolean(this.indeterminatePlaylistIds && this.indeterminatePlaylistIds.has(playlist.pid));
                         const pending = this.pendingPids.has(playlist.pid);
                         const count = playlist.videosAid ? playlist.videosAid.length : 0;
                         return html`
@@ -98,6 +103,7 @@ export class PlaylistPickerElement extends LitElement {
                                 <label class="playlist-row">
                                     <input type="checkbox"
                                         .checked=${checked}
+                                        .indeterminate=${indeterminate}
                                         ?disabled=${pending}
                                         @change=${(e: Event) => this.handleToggle(playlist, (e.target as HTMLInputElement).checked)} />
                                     <span class="playlist-title" title=${playlist.title}>${playlist.title}</span>
